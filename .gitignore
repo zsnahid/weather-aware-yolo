@@ -1,0 +1,5 @@
+.vscode/
+ultralytics/
+aid.yaml
+*.md
+*.ipynb
