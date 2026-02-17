@@ -295,6 +295,11 @@ class IA_YOLOv8(nn.Module):
         # Initialize loss function placeholder (will be set by trainer)
         self.criterion = None
 
+        # Weather prediction cache for video streams
+        self.register_buffer('cached_weather_preds', torch.zeros(1, dtype=torch.long))
+        self.register_buffer('cache_frame_counter', torch.zeros(1, dtype=torch.long))
+        self.cache_ttl = 30  # frames
+
     @property
     def names(self):
         """Expose detector's class names property"""
@@ -397,21 +402,37 @@ class IA_YOLOv8(nn.Module):
         - Reduces redundant interpolation operations
         - Maintains sufficient resolution for parameter prediction
         - Expected speedup: 1.2-1.5x, Memory savings: ~40%
+
+        OPTIMIZATION: Cached Weather Predictions (Optimization 1.4, Optimization 2)
+        - Caches weather predictions for video streams
+        - Weather classifier runs only every 30 frames
+        - Expected speedup: 1.3-2x for video streams
         """
         B, C, H, W = x.shape
 
-        # Weather Detection - use downsampled version for efficiency
-        # Weather patterns are visible at lower resolution (H//4, W//4)
-        weather_size = (H // 4, W // 4)  # 160x160 for 640x640
-        x_weather = torch.nn.functional.interpolate(
-            x, size=weather_size, mode="bilinear", align_corners=False
-        )
+        # Check if we should use cached weather prediction
+        if self.cache_frame_counter.item() < self.cache_ttl:
+            # Use cached prediction
+            weather_preds = self.cached_weather_preds.expand(B)
+            self.cache_frame_counter += 1
+        else:
+            # Run weather classifier and update cache
+            # Weather Detection - use downsampled version for efficiency
+            # Weather patterns are visible at lower resolution (H//4, W//4)
+            weather_size = (H // 4, W // 4)  # 160x160 for 640x640
+            x_weather = torch.nn.functional.interpolate(
+                x, size=weather_size, mode="bilinear", align_corners=False
+            )
 
-        with torch.no_grad():
-            weather_results = self.weather_classifier_model(x_weather)
-            if isinstance(weather_results, (tuple, list)):
-                weather_results = weather_results[0]
-            weather_preds = torch.argmax(weather_results, dim=1)
+            with torch.no_grad():
+                weather_results = self.weather_classifier_model(x_weather)
+                if isinstance(weather_results, (tuple, list)):
+                    weather_results = weather_results[0]
+                weather_preds = torch.argmax(weather_results, dim=1)
+
+            # Update cache
+            self.cached_weather_preds.copy_(weather_preds[0:1])
+            self.cache_frame_counter.zero_()
 
         weather_masks = self.weather_map[weather_preds]
 
